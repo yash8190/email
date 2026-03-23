@@ -1,5 +1,6 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { recoverStuckJobs } from "./routes/email.js";
 
 const rawPort = process.env["PORT"];
 
@@ -22,4 +23,7 @@ app.listen(port, (err) => {
   }
 
   logger.info({ port }, "Server listening");
+
+  // Automatically resume any jobs that were interrupted by a server restart
+  recoverStuckJobs().catch((e) => logger.error({ err: e }, "Job recovery failed"));
 });

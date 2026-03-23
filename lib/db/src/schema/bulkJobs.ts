@@ -7,6 +7,7 @@ export const bulkJobsTable = pgTable("bulk_jobs", {
   status: text("status").notNull().default("pending"),
   total: integer("total").notNull().default(0),
   processed: integer("processed").notNull().default(0),
+  emails_json: text("emails_json").notNull().default("[]"),
   created_at: timestamp("created_at").notNull().defaultNow(),
   updated_at: timestamp("updated_at").notNull().defaultNow(),
 });

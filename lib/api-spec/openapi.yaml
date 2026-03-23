@@ -119,6 +119,31 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessResponse"
 
+  /v1/bulk/{jobId}/resume:
+    post:
+      operationId: resumeBulkJob
+      tags: [email]
+      summary: Resume a stuck or failed bulk job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job resumed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /v1/bulk/{jobId}/results:
     get:
       operationId: getBulkJobResults

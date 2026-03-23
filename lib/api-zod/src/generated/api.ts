@@ -112,6 +112,17 @@ export const DeleteBulkJobResponse = zod.object({
 });
 
 /**
+ * @summary Resume a stuck or failed bulk job
+ */
+export const ResumeBulkJobParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const ResumeBulkJobResponse = zod.object({
+  success: zod.boolean(),
+});
+
+/**
  * @summary Get results of a bulk email verification job
  */
 export const GetBulkJobResultsParams = zod.object({

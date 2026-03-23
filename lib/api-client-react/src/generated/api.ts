@@ -531,6 +531,90 @@ export const useDeleteBulkJob = <
 };
 
 /**
+ * @summary Resume a stuck or failed bulk job
+ */
+export const getResumeBulkJobUrl = (jobId: string) => {
+  return `/api/v1/bulk/${jobId}/resume`;
+};
+
+export const resumeBulkJob = async (
+  jobId: string,
+  options?: RequestInit,
+): Promise<SuccessResponse> => {
+  return customFetch<SuccessResponse>(getResumeBulkJobUrl(jobId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getResumeBulkJobMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof resumeBulkJob>>,
+    TError,
+    { jobId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof resumeBulkJob>>,
+  TError,
+  { jobId: string },
+  TContext
+> => {
+  const mutationKey = ["resumeBulkJob"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof resumeBulkJob>>,
+    { jobId: string }
+  > = (props) => {
+    const { jobId } = props ?? {};
+
+    return resumeBulkJob(jobId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ResumeBulkJobMutationResult = NonNullable<
+  Awaited<ReturnType<typeof resumeBulkJob>>
+>;
+
+export type ResumeBulkJobMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Resume a stuck or failed bulk job
+ */
+export const useResumeBulkJob = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof resumeBulkJob>>,
+    TError,
+    { jobId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof resumeBulkJob>>,
+  TError,
+  { jobId: string },
+  TContext
+> => {
+  return useMutation(getResumeBulkJobMutationOptions(options));
+};
+
+/**
  * @summary Get results of a bulk email verification job
  */
 export const getGetBulkJobResultsUrl = (

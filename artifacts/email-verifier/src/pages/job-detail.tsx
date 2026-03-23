@@ -1,7 +1,8 @@
 import React, { useState, useCallback } from "react";
 import { useParams, Link } from "wouter";
 import { useGetBulkJob } from "@workspace/api-client-react";
-import { Download, ArrowLeft, Loader2, Search, ChevronLeft, ChevronRight, AlertCircle } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Download, ArrowLeft, Loader2, Search, ChevronLeft, ChevronRight, AlertCircle, RotateCcw } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { cn } from "@/lib/utils";
 import Papa from "papaparse";
@@ -32,12 +33,15 @@ export default function JobDetail() {
   const params = useParams();
   const jobId = params.id as string;
 
+  const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [page, setPage] = useState(1);
   const [results, setResults] = useState<EmailResult[]>([]);
   const [isResultsLoading, setIsResultsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
+  const [resumeMessage, setResumeMessage] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
 
   const { data: job, isLoading: isJobLoading } = useGetBulkJob(jobId, {
