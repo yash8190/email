@@ -85,3 +85,19 @@ export interface ErrorResponse {
 export interface SuccessResponse {
   success: boolean;
 }
+
+export type GetBulkJobResultsParams = {
+  status?: GetBulkJobResultsStatus;
+  page?: number;
+  limit?: number;
+};
+
+export type GetBulkJobResultsStatus =
+  (typeof GetBulkJobResultsStatus)[keyof typeof GetBulkJobResultsStatus];
+
+export const GetBulkJobResultsStatus = {
+  safe: "safe",
+  invalid: "invalid",
+  risky: "risky",
+  unknown: "unknown",
+} as const;

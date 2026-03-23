@@ -124,7 +124,25 @@ router.get("/v1/bulk/:jobId/results", async (req, res) => {
       res.status(404).json({ error: "Job not found" });
       return;
     }
-    const results = await db.select().from(emailResultsTable).where(eq(emailResultsTable.job_id, req.params.jobId!));
+
+    const statusFilter = req.query.status as string | undefined;
+    const page = Math.max(1, parseInt(req.query.page as string ?? "1", 10));
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string ?? "100", 10)));
+    const offset = (page - 1) * limit;
+
+    const conditions = [eq(emailResultsTable.job_id, req.params.jobId!)];
+    if (statusFilter && ["safe", "invalid", "risky", "unknown"].includes(statusFilter)) {
+      conditions.push(eq(emailResultsTable.is_reachable, statusFilter));
+    }
+
+    const { and } = await import("drizzle-orm");
+    const results = await db
+      .select()
+      .from(emailResultsTable)
+      .where(and(...conditions))
+      .limit(limit)
+      .offset(offset);
+
     const formatted = results.map((r) => ({
       email: r.email,
       is_reachable: r.is_reachable,
@@ -154,7 +172,7 @@ async function processJobInBackground(jobId: string, emails: string[], log: any)
   try {
     await db.update(bulkJobsTable).set({ status: "running", updated_at: new Date() }).where(eq(bulkJobsTable.id, jobId));
 
-    const CONCURRENCY = 5;
+    const CONCURRENCY = 10;
     let processed = 0;
 
     const chunks: string[][] = [];

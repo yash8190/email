@@ -118,6 +118,15 @@ export const GetBulkJobResultsParams = zod.object({
   jobId: zod.coerce.string(),
 });
 
+export const getBulkJobResultsQueryPageDefault = 1;
+export const getBulkJobResultsQueryLimitDefault = 100;
+
+export const GetBulkJobResultsQueryParams = zod.object({
+  status: zod.enum(["safe", "invalid", "risky", "unknown"]).optional(),
+  page: zod.coerce.number().default(getBulkJobResultsQueryPageDefault),
+  limit: zod.coerce.number().default(getBulkJobResultsQueryLimitDefault),
+});
+
 export const GetBulkJobResultsResponseItem = zod.object({
   email: zod.string(),
   is_reachable: zod.enum(["safe", "invalid", "risky", "unknown"]),

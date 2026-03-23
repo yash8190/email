@@ -13,6 +13,8 @@ export * from "./createBulkJobRequest";
 export * from "./emailCheckResult";
 export * from "./emailCheckResultIsReachable";
 export * from "./errorResponse";
+export * from "./getBulkJobResultsParams";
+export * from "./getBulkJobResultsStatus";
 export * from "./healthStatus";
 export * from "./miscResult";
 export * from "./mxResult";

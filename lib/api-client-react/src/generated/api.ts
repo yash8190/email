@@ -22,6 +22,7 @@ import type {
   CreateBulkJobRequest,
   EmailCheckResult,
   ErrorResponse,
+  GetBulkJobResultsParams,
   HealthStatus,
   SuccessResponse,
 } from "./api.schemas";
@@ -532,22 +533,47 @@ export const useDeleteBulkJob = <
 /**
  * @summary Get results of a bulk email verification job
  */
-export const getGetBulkJobResultsUrl = (jobId: string) => {
-  return `/api/v1/bulk/${jobId}/results`;
+export const getGetBulkJobResultsUrl = (
+  jobId: string,
+  params?: GetBulkJobResultsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/v1/bulk/${jobId}/results?${stringifiedParams}`
+    : `/api/v1/bulk/${jobId}/results`;
 };
 
 export const getBulkJobResults = async (
   jobId: string,
+  params?: GetBulkJobResultsParams,
   options?: RequestInit,
 ): Promise<EmailCheckResult[]> => {
-  return customFetch<EmailCheckResult[]>(getGetBulkJobResultsUrl(jobId), {
-    ...options,
-    method: "GET",
-  });
+  return customFetch<EmailCheckResult[]>(
+    getGetBulkJobResultsUrl(jobId, params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
 };
 
-export const getGetBulkJobResultsQueryKey = (jobId: string) => {
-  return [`/api/v1/bulk/${jobId}/results`] as const;
+export const getGetBulkJobResultsQueryKey = (
+  jobId: string,
+  params?: GetBulkJobResultsParams,
+) => {
+  return [
+    `/api/v1/bulk/${jobId}/results`,
+    ...(params ? [params] : []),
+  ] as const;
 };
 
 export const getGetBulkJobResultsQueryOptions = <
@@ -555,6 +581,7 @@ export const getGetBulkJobResultsQueryOptions = <
   TError = ErrorType<ErrorResponse>,
 >(
   jobId: string,
+  params?: GetBulkJobResultsParams,
   options?: {
     query?: UseQueryOptions<
       Awaited<ReturnType<typeof getBulkJobResults>>,
@@ -567,11 +594,12 @@ export const getGetBulkJobResultsQueryOptions = <
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
   const queryKey =
-    queryOptions?.queryKey ?? getGetBulkJobResultsQueryKey(jobId);
+    queryOptions?.queryKey ?? getGetBulkJobResultsQueryKey(jobId, params);
 
   const queryFn: QueryFunction<
     Awaited<ReturnType<typeof getBulkJobResults>>
-  > = ({ signal }) => getBulkJobResults(jobId, { signal, ...requestOptions });
+  > = ({ signal }) =>
+    getBulkJobResults(jobId, params, { signal, ...requestOptions });
 
   return {
     queryKey,
@@ -599,6 +627,7 @@ export function useGetBulkJobResults<
   TError = ErrorType<ErrorResponse>,
 >(
   jobId: string,
+  params?: GetBulkJobResultsParams,
   options?: {
     query?: UseQueryOptions<
       Awaited<ReturnType<typeof getBulkJobResults>>,
@@ -608,7 +637,7 @@ export function useGetBulkJobResults<
     request?: SecondParameter<typeof customFetch>;
   },
 ): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getGetBulkJobResultsQueryOptions(jobId, options);
+  const queryOptions = getGetBulkJobResultsQueryOptions(jobId, params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
