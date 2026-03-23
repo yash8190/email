@@ -2,7 +2,7 @@ import React from "react";
 import { Link } from "wouter";
 import { useListBulkJobs, useDeleteBulkJob } from "@workspace/api-client-react";
 import { format, parseISO } from "date-fns";
-import { Trash2, ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { Trash2, ExternalLink, Loader2, RefreshCw, History } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { getListBulkJobsQueryKey } from "@workspace/api-client-react";
