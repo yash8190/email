@@ -1,15 +1,16 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Bulk Email Verifier API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: email
+    description: Email verification operations
 paths:
   /healthz:
     get:
@@ -24,6 +25,127 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /v1/check-email:
+    post:
+      operationId: checkEmail
+      tags: [email]
+      summary: Check a single email address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckEmailRequest"
+      responses:
+        "200":
+          description: Email check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailCheckResult"
+
+  /v1/bulk:
+    get:
+      operationId: listBulkJobs
+      tags: [email]
+      summary: List all bulk email verification jobs
+      responses:
+        "200":
+          description: List of jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BulkJob"
+    post:
+      operationId: createBulkJob
+      tags: [email]
+      summary: Create a bulk email verification job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBulkJobRequest"
+      responses:
+        "200":
+          description: Job created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkJob"
+
+  /v1/bulk/{jobId}:
+    get:
+      operationId: getBulkJob
+      tags: [email]
+      summary: Get bulk job status
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkJob"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteBulkJob
+      tags: [email]
+      summary: Delete a bulk job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /v1/bulk/{jobId}/results:
+    get:
+      operationId: getBulkJobResults
+      tags: [email]
+      summary: Get results of a bulk email verification job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EmailCheckResult"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +156,138 @@ components:
       required:
         - status
 
+    CheckEmailRequest:
+      type: object
+      properties:
+        email:
+          type: string
+      required:
+        - email
+
+    EmailCheckResult:
+      type: object
+      properties:
+        email:
+          type: string
+        is_reachable:
+          type: string
+          enum: [safe, invalid, risky, unknown]
+        misc:
+          $ref: "#/components/schemas/MiscResult"
+        mx:
+          $ref: "#/components/schemas/MxResult"
+        smtp:
+          $ref: "#/components/schemas/SmtpResult"
+        syntax:
+          $ref: "#/components/schemas/SyntaxResult"
+      required:
+        - email
+        - is_reachable
+
+    MiscResult:
+      type: object
+      properties:
+        is_disposable:
+          type: boolean
+        is_role_account:
+          type: boolean
+      required:
+        - is_disposable
+        - is_role_account
+
+    MxResult:
+      type: object
+      properties:
+        accepts_mail:
+          type: boolean
+        records:
+          type: array
+          items:
+            type: string
+      required:
+        - accepts_mail
+        - records
+
+    SmtpResult:
+      type: object
+      properties:
+        can_connect_smtp:
+          type: boolean
+        has_full_inbox:
+          type: boolean
+        is_catch_all:
+          type: boolean
+        is_deliverable:
+          type: boolean
+        is_disabled:
+          type: boolean
+      required:
+        - can_connect_smtp
+        - has_full_inbox
+        - is_catch_all
+        - is_deliverable
+        - is_disabled
+
+    SyntaxResult:
+      type: object
+      properties:
+        is_valid_syntax:
+          type: boolean
+        domain:
+          type: string
+        username:
+          type: string
+      required:
+        - is_valid_syntax
+        - domain
+        - username
+
+    CreateBulkJobRequest:
+      type: object
+      properties:
+        emails:
+          type: array
+          items:
+            type: string
+      required:
+        - emails
+
+    BulkJob:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [pending, running, completed, failed]
+        total:
+          type: integer
+        processed:
+          type: integer
+        created_at:
+          type: string
+        updated_at:
+          type: string
+      required:
+        - id
+        - status
+        - total
+        - processed
+        - created_at
+        - updated_at
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    SuccessResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+      required:
+        - success

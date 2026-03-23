@@ -1,0 +1,11 @@
+packages:
+  "framer-motion": "For smooth page transitions and interactive animations"
+  "papaparse": "For robust CSV parsing and exporting of email verification results"
+  "@types/papaparse": "Type definitions for papaparse"
+  "date-fns": "For elegant date formatting in job history"
+  "clsx": "For conditional tailwind class merging"
+  "tailwind-merge": "For conditional tailwind class merging"
+
+notes:
+  - "Assuming React Query hooks are exported from @workspace/api-client-react as per implementation notes"
+  - "Assuming Wouter is used for routing"

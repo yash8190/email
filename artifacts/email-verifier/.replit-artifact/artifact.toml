@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Bulk Email Verifier"
+version = "1.0.0"
+id = "artifacts/email-verifier"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 22552
+
+[services.development]
+run = "pnpm --filter @workspace/email-verifier run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/email-verifier", "run", "build" ]
+publicDir = "artifacts/email-verifier/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "22552"
+BASE_PATH = "/"
