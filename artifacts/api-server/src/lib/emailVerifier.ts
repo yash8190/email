@@ -2,6 +2,8 @@ import dns from "dns/promises";
 import net from "net";
 import { randomBytes } from "crypto";
 
+// ─── Static lists ─────────────────────────────────────────────────────────────
+
 const DISPOSABLE_DOMAINS = new Set([
   "mailinator.com", "guerrillamail.com", "tempmail.com", "throwaway.email",
   "yopmail.com", "sharklasers.com", "guerrillamailblock.com", "grr.la",
@@ -24,43 +26,29 @@ const ROLE_PREFIXES = new Set([
 ]);
 
 /**
- * Domains known to accept ALL email addresses during SMTP verification
- * (catch-all infrastructure or deliberate anti-harvesting policy).
- * Emails at these providers cannot be confirmed via SMTP and should be
- * treated as "risky" even if the RCPT TO returns 250.
+ * Domains/providers known to accept ALL RCPT TO queries during SMTP — they
+ * respond 250 to any address but may bounce afterward.  Treat as catch-all.
  */
 const ACCEPT_ALL_PROVIDERS = new Set([
-  // Google Workspace / Gmail
   "gmail.com", "googlemail.com", "google.com",
-  // Microsoft
   "outlook.com", "hotmail.com", "live.com", "msn.com", "microsoft.com",
-  // Yahoo
   "yahoo.com", "yahoo.co.uk", "yahoo.fr", "yahoo.de", "yahoo.es",
   "yahoo.com.au", "yahoo.it", "yahoo.ca", "ymail.com",
-  // Apple
   "icloud.com", "me.com", "mac.com",
-  // Amazon
   "amazon.com",
-  // Large enterprise that block/mislead SMTP probing
   "twitter.com", "x.com", "vmware.com", "ibm.com",
   "nytimes.com", "facebook.com", "box.net",
-  // Zoho (accept-all by default)
   "zoho.com", "zohomail.com",
-  // Proton
   "protonmail.com", "proton.me", "pm.me",
 ]);
+
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface EmailCheckResult {
   email: string;
   is_reachable: "safe" | "invalid" | "risky" | "unknown";
-  misc: {
-    is_disposable: boolean;
-    is_role_account: boolean;
-  };
-  mx: {
-    accepts_mail: boolean;
-    records: string[];
-  };
+  misc: { is_disposable: boolean; is_role_account: boolean };
+  mx: { accepts_mail: boolean; records: string[] };
   smtp: {
     can_connect_smtp: boolean;
     has_full_inbox: boolean;
@@ -68,22 +56,28 @@ export interface EmailCheckResult {
     is_deliverable: boolean;
     is_disabled: boolean;
   };
-  syntax: {
-    is_valid_syntax: boolean;
-    domain: string;
-    username: string;
-  };
+  syntax: { is_valid_syntax: boolean; domain: string; username: string };
 }
 
+interface SmtpResult {
+  canConnect: boolean;
+  isDeliverable: boolean;
+  hasFullInbox: boolean;
+  isCatchAll: boolean;
+  isDisabled: boolean;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
 function isValidEmailSyntax(email: string): { valid: boolean; username: string; domain: string } {
-  const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+  const emailRegex =
+    /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
   const parts = email.split("@");
   if (parts.length !== 2) return { valid: false, username: "", domain: "" };
-  const [username, domain] = parts;
   return {
     valid: emailRegex.test(email),
-    username: username ?? "",
-    domain: domain ?? "",
+    username: parts[0] ?? "",
+    domain: parts[1] ?? "",
   };
 }
 
@@ -97,79 +91,69 @@ async function getMxRecords(domain: string): Promise<string[]> {
   }
 }
 
-interface SmtpResult {
-  canConnect: boolean;
-  isDeliverable: boolean;
-  hasFullInbox: boolean;
-  isCatchAll: boolean;
-  isDisabled: boolean;
-}
-
-/**
- * Run a full SMTP conversation against mxHost:25.
- *
- * The conversation checks the real email AND a randomly-generated address at
- * the same domain.  If the server accepts both, the domain is catch-all.
- *
- * Steps:
- *   220 → EHLO
- *   250 (final) → MAIL FROM
- *   250 → RCPT TO: <real email>   ← is_deliverable
- *   250 → RCPT TO: <random@domain> ← if 250 again: is_catch_all
- *   → QUIT
- */
-async function checkSmtp(mxHost: string, email: string, domain: string): Promise<SmtpResult> {
-  const fromEmail = "check@reacher.email";
-  // Random mailbox that almost certainly does not exist
-  const fakeEmail = `x${randomBytes(8).toString("hex")}@${domain}`;
+// ─── SMTP conversation ────────────────────────────────────────────────────────
+//
+// Protocol flow:
+//   Server → 220 (banner)
+//   Client → EHLO reacher.email
+//   Server → 250-... (multi-line ok) / 250 <final>
+//   Client → MAIL FROM:<probe@reacher.email>
+//   Server → 250
+//   Client → RCPT TO:<real@email.com>
+//   Server → 250 ← isDeliverable = true
+//   Client → RCPT TO:<random-fake@domain.com>   ← catch-all probe
+//   Server → 250 ← isCatchAll = true / 5xx ← not catch-all
+//   Client → QUIT
+//
+async function runSmtpConversation(
+  mxHost: string,
+  realEmail: string,
+  domain: string,
+  timeoutMs: number,
+): Promise<SmtpResult> {
+  const fakeUser1 = `zz${randomBytes(6).toString("hex")}`;
+  const fakeEmail1 = `${fakeUser1}@${domain}`;
 
   return new Promise((resolve) => {
-    const TIMEOUT_MS = 12000;
     let resolved = false;
-
     let canConnect = false;
     let isDeliverable = false;
     let hasFullInbox = false;
     let isCatchAll = false;
     let isDisabled = false;
-
-    // Stages:
-    //  0 = waiting for 220
-    //  1 = sent EHLO, waiting for final 250
-    //  2 = sent MAIL FROM, waiting for 250
-    //  3 = sent RCPT TO (real), waiting for response
-    //  4 = sent RCPT TO (fake), waiting for response
-    //  5 = done
-    let stage = 0;
+    let stage = 0; // 0=banner 1=ehlo 2=mail-from 3=rcpt-real 4=rcpt-fake 5=quit
     let buffer = "";
 
     const finish = () => {
       if (!resolved) {
         resolved = true;
-        socket.destroy();
+        try { socket.destroy(); } catch { /* ignore */ }
         resolve({ canConnect, isDeliverable, hasFullInbox, isCatchAll, isDisabled });
       }
     };
 
-    const socket = net.createConnection({ host: mxHost, port: 25 });
-    socket.setTimeout(TIMEOUT_MS);
+    const socket = net.createConnection({ host: mxHost, port: 25, family: 4 });
+    socket.setTimeout(timeoutMs);
 
-    const send = (cmd: string) => socket.write(cmd + "\r\n");
+    const send = (cmd: string) => {
+      try { socket.write(cmd + "\r\n"); } catch { finish(); }
+    };
 
     socket.on("connect", () => { canConnect = true; });
 
     socket.on("data", (chunk) => {
-      buffer += chunk.toString();
+      buffer += chunk.toString("ascii");
       const lines = buffer.split("\r\n");
       buffer = lines.pop() ?? "";
 
       for (const line of lines) {
         if (!line) continue;
         const code = parseInt(line.substring(0, 3), 10);
-        const isFinal = line[3] === " "; // '250 ' vs '250-'
+        if (isNaN(code)) continue;
+        const isFinal = line[3] !== "-"; // '250 ' vs '250-'
 
         switch (stage) {
-          case 0:
+          case 0: // waiting for banner
             if (code === 220) {
               send("EHLO reacher.email");
               stage = 1;
@@ -178,32 +162,29 @@ async function checkSmtp(mxHost: string, email: string, domain: string): Promise
             }
             break;
 
-          case 1:
-            // Wait for the LAST line of EHLO response (the one with a space separator)
-            if (isFinal) {
-              if (code === 250) {
-                send(`MAIL FROM:<${fromEmail}>`);
-                stage = 2;
-              } else {
-                finish();
-              }
+          case 1: // waiting for end of EHLO response
+            if (!isFinal) break; // more EHLO lines to come
+            if (code === 250) {
+              send("MAIL FROM:<probe@reacher.email>");
+              stage = 2;
+            } else {
+              finish();
             }
             break;
 
-          case 2:
+          case 2: // MAIL FROM response
             if (code === 250) {
-              send(`RCPT TO:<${email}>`);
+              send(`RCPT TO:<${realEmail}>`);
               stage = 3;
             } else {
               finish();
             }
             break;
 
-          case 3:
+          case 3: // RCPT TO (real email) response
             if (code === 250) {
               isDeliverable = true;
-              // Now test the random fake address to detect catch-all
-              send(`RCPT TO:<${fakeEmail}>`);
+              send(`RCPT TO:<${fakeEmail1}>`);
               stage = 4;
             } else if (code === 452 || code === 421) {
               hasFullInbox = true;
@@ -214,17 +195,17 @@ async function checkSmtp(mxHost: string, email: string, domain: string): Promise
               send("QUIT");
               stage = 5;
             } else {
-              // Any other 4xx/5xx = not deliverable
+              // 4xx/5xx other — not deliverable
               send("QUIT");
               stage = 5;
             }
             break;
 
-          case 4:
-            // Catch-all check: if fake address also accepted → catch-all
+          case 4: // RCPT TO (fake email) — catch-all probe
             if (code === 250) {
               isCatchAll = true;
             }
+            // Whether the server accepted or rejected the fake address, we're done
             send("QUIT");
             stage = 5;
             break;
@@ -238,11 +219,50 @@ async function checkSmtp(mxHost: string, email: string, domain: string): Promise
       }
     });
 
-    socket.on("timeout", finish);
+    socket.on("timeout", () => { send("QUIT"); finish(); });
     socket.on("error", finish);
     socket.on("close", finish);
   });
 }
+
+/**
+ * Try the SMTP conversation against up to `maxMx` MX hosts.
+ * Returns the first successful SMTP connection result, or the last failure.
+ */
+async function checkSmtpWithFallback(
+  mxRecords: string[],
+  email: string,
+  domain: string,
+  timeoutMs = 20_000,
+  maxMx = 3,
+): Promise<SmtpResult> {
+  const hostsToTry = mxRecords.slice(0, maxMx);
+  let lastResult: SmtpResult = {
+    canConnect: false,
+    isDeliverable: false,
+    hasFullInbox: false,
+    isCatchAll: false,
+    isDisabled: false,
+  };
+
+  for (const mx of hostsToTry) {
+    try {
+      const result = await runSmtpConversation(mx, email, domain, timeoutMs);
+      lastResult = result;
+      if (result.canConnect) {
+        // Got a real response (accept or reject) — stop trying fallbacks
+        return result;
+      }
+      // canConnect = false means the port was blocked or timed out — try next MX
+    } catch {
+      // Try next MX
+    }
+  }
+
+  return lastResult;
+}
+
+// ─── Main export ──────────────────────────────────────────────────────────────
 
 export async function checkEmail(email: string): Promise<EmailCheckResult> {
   const normalizedEmail = email.trim().toLowerCase();
@@ -254,13 +274,7 @@ export async function checkEmail(email: string): Promise<EmailCheckResult> {
       is_reachable: "invalid",
       misc: { is_disposable: false, is_role_account: false },
       mx: { accepts_mail: false, records: [] },
-      smtp: {
-        can_connect_smtp: false,
-        has_full_inbox: false,
-        is_catch_all: false,
-        is_deliverable: false,
-        is_disabled: false,
-      },
+      smtp: { can_connect_smtp: false, has_full_inbox: false, is_catch_all: false, is_deliverable: false, is_disabled: false },
       syntax: { is_valid_syntax: false, domain: syntax.domain, username: syntax.username },
     };
   }
@@ -272,55 +286,45 @@ export async function checkEmail(email: string): Promise<EmailCheckResult> {
   const mxRecords = await getMxRecords(syntax.domain);
   const acceptsMail = mxRecords.length > 0;
 
-  let smtpResult: SmtpResult = {
+  let smtp: SmtpResult = {
     canConnect: false,
     isDeliverable: false,
     hasFullInbox: false,
-    isCatchAll: isKnownAcceptAll, // pre-mark known providers as catch-all
+    isCatchAll: isKnownAcceptAll,
     isDisabled: false,
   };
 
-  if (acceptsMail && mxRecords[0]) {
+  if (acceptsMail) {
     try {
-      const raw = await checkSmtp(mxRecords[0], normalizedEmail, syntax.domain);
-      smtpResult = {
-        ...raw,
-        // If domain is a known accept-all provider, override isCatchAll regardless of SMTP result
-        isCatchAll: raw.isCatchAll || isKnownAcceptAll,
-      };
+      const raw = await checkSmtpWithFallback(mxRecords, normalizedEmail, syntax.domain);
+      smtp = { ...raw, isCatchAll: raw.isCatchAll || isKnownAcceptAll };
     } catch {
-      smtpResult.isCatchAll = isKnownAcceptAll;
+      smtp.isCatchAll = isKnownAcceptAll;
     }
   }
 
-  // ─── Determine reachability ────────────────────────────────────────────────
+  // ─── Reachability scoring ──────────────────────────────────────────────────
   //
-  // Rules (in priority order):
-  //  1. Invalid syntax or no MX → invalid
-  //  2. Disabled mailbox         → invalid
-  //  3. Catch-all domain         → risky  (can't confirm the mailbox exists)
-  //  4. Disposable address       → risky
-  //  5. Full inbox               → risky
-  //  6. Role account + deliverable → risky
-  //  7. Deliverable + SMTP connected + no flags → safe
-  //  8. MX exists but no SMTP result → unknown
+  //  invalid  = no valid syntax, no MX, or explicitly rejected mailbox
+  //  risky    = catch-all, disposable, full inbox, or role account
+  //  safe     = SMTP-verified deliverable, no flags
+  //  unknown  = MX exists but could not verify via SMTP (port 25 blocked, etc.)
   //
   let is_reachable: EmailCheckResult["is_reachable"] = "unknown";
 
   if (!syntax.valid || !acceptsMail) {
     is_reachable = "invalid";
-  } else if (smtpResult.isDisabled) {
+  } else if (smtp.isDisabled) {
     is_reachable = "invalid";
-  } else if (smtpResult.isCatchAll) {
-    // Catch-all: deliverable flag is meaningless — could be any address
+  } else if (smtp.isCatchAll) {
     is_reachable = "risky";
   } else if (isDisposable) {
     is_reachable = "risky";
-  } else if (smtpResult.hasFullInbox) {
+  } else if (smtp.hasFullInbox) {
     is_reachable = "risky";
-  } else if (smtpResult.isDeliverable && smtpResult.canConnect) {
+  } else if (smtp.isDeliverable && smtp.canConnect) {
     is_reachable = isRoleAccount ? "risky" : "safe";
-  } else if (acceptsMail) {
+  } else {
     is_reachable = "unknown";
   }
 
@@ -330,16 +334,12 @@ export async function checkEmail(email: string): Promise<EmailCheckResult> {
     misc: { is_disposable: isDisposable, is_role_account: isRoleAccount },
     mx: { accepts_mail: acceptsMail, records: mxRecords },
     smtp: {
-      can_connect_smtp: smtpResult.canConnect,
-      has_full_inbox: smtpResult.hasFullInbox,
-      is_catch_all: smtpResult.isCatchAll,
-      is_deliverable: smtpResult.isDeliverable,
-      is_disabled: smtpResult.isDisabled,
+      can_connect_smtp: smtp.canConnect,
+      has_full_inbox: smtp.hasFullInbox,
+      is_catch_all: smtp.isCatchAll,
+      is_deliverable: smtp.isDeliverable,
+      is_disabled: smtp.isDisabled,
     },
-    syntax: {
-      is_valid_syntax: syntax.valid,
-      domain: syntax.domain,
-      username: syntax.username,
-    },
+    syntax: { is_valid_syntax: syntax.valid, domain: syntax.domain, username: syntax.username },
   };
 }

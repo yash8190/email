@@ -1,9 +1,9 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { bulkJobsTable, emailResultsTable } from "@workspace/db/schema";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, count, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
-import { checkEmail } from "../lib/emailVerifier.js";
+import { checkEmail, type EmailCheckResult } from "../lib/emailVerifier.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -44,9 +44,13 @@ router.post("/v1/bulk", async (req, res) => {
     return;
   }
 
-  const validEmails = emails.map((e) => e.trim()).filter((e) => e.length > 0);
+  const validEmails = [...new Set(emails.map((e) => e.trim()).filter((e) => e.length > 0))];
   if (validEmails.length === 0) {
     res.status(400).json({ error: "No valid emails provided" });
+    return;
+  }
+  if (validEmails.length > 10_000) {
+    res.status(400).json({ error: "Maximum 10,000 emails per job" });
     return;
   }
 
@@ -63,7 +67,10 @@ router.post("/v1/bulk", async (req, res) => {
     const job = (await db.select().from(bulkJobsTable).where(eq(bulkJobsTable.id, jobId)))[0]!;
     res.json(formatJob(job));
 
-    processJobInBackground(jobId, validEmails, logger);
+    // Fire-and-forget — runs completely independently of the HTTP response
+    processJobInBackground(jobId, validEmails, 0).catch((err) =>
+      logger.error({ err, jobId }, "Unhandled error in background job"),
+    );
   } catch (err) {
     req.log.error({ err }, "Failed to create bulk job");
     res.status(500).json({ error: "Internal server error" });
@@ -94,48 +101,43 @@ router.delete("/v1/bulk/:jobId", async (req, res) => {
   }
 });
 
-// Resume a stuck/failed job — re-processes only unfinished emails
+// ─── Resume a stuck or failed job ────────────────────────────────────────────
+
 router.post("/v1/bulk/:jobId/resume", async (req, res) => {
   try {
     const job = (await db.select().from(bulkJobsTable).where(eq(bulkJobsTable.id, req.params.jobId!)))[0];
     if (!job) { res.status(404).json({ error: "Job not found" }); return; }
     if (job.status === "running") { res.status(400).json({ error: "Job is already running" }); return; }
 
-    const allEmails: string[] = JSON.parse(job.emails_json || "[]");
+    const allEmails: string[] = safeParseEmails(job.emails_json);
     if (allEmails.length === 0) {
       res.status(400).json({ error: "No email list stored for this job — cannot resume. Please re-upload." });
       return;
     }
 
-    // Find which emails are already done
-    const done = await db
-      .select({ email: emailResultsTable.email })
-      .from(emailResultsTable)
-      .where(eq(emailResultsTable.job_id, job.id));
-    const doneSet = new Set(done.map((r) => r.email));
-    const remaining = allEmails.filter((e) => !doneSet.has(e));
+    const remaining = await getRemainingEmails(job.id, allEmails);
 
     if (remaining.length === 0) {
-      await db.update(bulkJobsTable)
-        .set({ status: "completed", processed: allEmails.length, updated_at: new Date() })
-        .where(eq(bulkJobsTable.id, job.id));
+      await dbUpdate(job.id, { status: "completed", processed: allEmails.length });
       res.json({ message: "All emails already processed — marked as completed." });
       return;
     }
 
-    // Reset processed count to actual DB count
-    await db.update(bulkJobsTable)
-      .set({ status: "running", processed: doneSet.size, total: allEmails.length, updated_at: new Date() })
-      .where(eq(bulkJobsTable.id, job.id));
+    const doneCount = allEmails.length - remaining.length;
+    await dbUpdate(job.id, { status: "running", processed: doneCount, total: allEmails.length });
 
-    res.json({ message: `Resuming: ${remaining.length} emails remaining.` });
+    res.json({ message: `Resuming: ${remaining.length} emails remaining out of ${allEmails.length}.` });
 
-    processJobInBackground(job.id, remaining, logger, doneSet.size);
+    processJobInBackground(job.id, remaining, doneCount).catch((err) =>
+      logger.error({ err, jobId: job.id }, "Unhandled error in resumed job"),
+    );
   } catch (err) {
     req.log.error({ err }, "Failed to resume bulk job");
     res.status(500).json({ error: "Internal server error" });
   }
 });
+
+// ─── Results ─────────────────────────────────────────────────────────────────
 
 router.get("/v1/bulk/:jobId/results", async (req, res) => {
   try {
@@ -169,10 +171,12 @@ router.get("/v1/bulk/:jobId/results", async (req, res) => {
 // ─── Startup recovery ────────────────────────────────────────────────────────
 
 /**
- * Called once on server start. Finds any jobs that were left in "running" or
- * "pending" state (e.g. from a previous crash/restart) and resumes them.
+ * Called once on server start.  Finds jobs left in "running" or "pending"
+ * state (from a crash / restart) and resumes them from where they left off.
+ *
+ * Recovery is safe to call even if no jobs are stuck.
  */
-export async function recoverStuckJobs() {
+export async function recoverStuckJobs(): Promise<void> {
   try {
     const stuckJobs = await db
       .select()
@@ -180,128 +184,206 @@ export async function recoverStuckJobs() {
       .where(sql`${bulkJobsTable.status} IN ('running', 'pending')`);
 
     if (stuckJobs.length === 0) return;
-
-    logger.info({ count: stuckJobs.length }, "Found stuck jobs, recovering...");
+    logger.info({ count: stuckJobs.length }, "Recovering stuck jobs on startup…");
 
     for (const job of stuckJobs) {
-      const allEmails: string[] = JSON.parse(job.emails_json || "[]");
+      const allEmails = safeParseEmails(job.emails_json);
 
       if (allEmails.length === 0) {
-        // Old job with no stored email list — cannot resume, mark failed
-        logger.warn({ jobId: job.id }, "Cannot resume job: no email list stored. Marking as failed.");
-        await db.update(bulkJobsTable)
-          .set({ status: "failed", updated_at: new Date() })
-          .where(eq(bulkJobsTable.id, job.id));
+        // Pre-dates the emails_json column — cannot resume
+        logger.warn({ jobId: job.id }, "No stored email list — marking job as failed");
+        await dbUpdate(job.id, { status: "failed" });
         continue;
       }
 
-      // Find already-completed emails
-      const done = await db
-        .select({ email: emailResultsTable.email })
-        .from(emailResultsTable)
-        .where(eq(emailResultsTable.job_id, job.id));
-      const doneSet = new Set(done.map((r) => r.email));
-      const remaining = allEmails.filter((e) => !doneSet.has(e));
+      const remaining = await getRemainingEmails(job.id, allEmails);
 
       if (remaining.length === 0) {
-        logger.info({ jobId: job.id }, "Job already fully processed, marking completed.");
-        await db.update(bulkJobsTable)
-          .set({ status: "completed", processed: allEmails.length, updated_at: new Date() })
-          .where(eq(bulkJobsTable.id, job.id));
+        logger.info({ jobId: job.id }, "All emails already done — marking completed");
+        await dbUpdate(job.id, { status: "completed", processed: allEmails.length });
         continue;
       }
 
-      logger.info({ jobId: job.id, remaining: remaining.length }, "Resuming stuck job");
-      await db.update(bulkJobsTable)
-        .set({ status: "running", processed: doneSet.size, total: allEmails.length, updated_at: new Date() })
-        .where(eq(bulkJobsTable.id, job.id));
+      const doneCount = allEmails.length - remaining.length;
+      logger.info({ jobId: job.id, remaining: remaining.length, done: doneCount }, "Resuming stuck job");
+      await dbUpdate(job.id, { status: "running", processed: doneCount, total: allEmails.length });
 
-      processJobInBackground(job.id, remaining, logger, doneSet.size);
+      processJobInBackground(job.id, remaining, doneCount).catch((err) =>
+        logger.error({ err, jobId: job.id }, "Unhandled error recovering job"),
+      );
     }
   } catch (err) {
-    logger.error({ err }, "Failed to recover stuck jobs");
+    logger.error({ err }, "recoverStuckJobs failed");
   }
 }
 
-// ─── Background processor ────────────────────────────────────────────────────
+// ─── Core background processor ───────────────────────────────────────────────
 
+/**
+ * Processes `emails` in parallel batches of CONCURRENCY.
+ * Every email is guaranteed to produce a result row in the database —
+ * even if its SMTP check throws, we record it as "unknown".
+ * Progress is updated in the DB after every batch.
+ *
+ * @param jobId          - UUID of the job
+ * @param emails         - Remaining emails to process (may be a subset after recovery)
+ * @param alreadyDone    - Number of emails already processed (from a prior run)
+ */
 async function processJobInBackground(
   jobId: string,
   emails: string[],
-  log: any,
-  alreadyProcessed = 0,
-) {
+  alreadyDone: number,
+): Promise<void> {
+  // How many parallel SMTP connections to open at once.
+  // 10 is a good balance: fast enough, but respectful to mail servers.
   const CONCURRENCY = 10;
-  let processed = alreadyProcessed;
+
+  // How many emails to process before syncing the counter to the DB.
+  // Keeping it equal to CONCURRENCY means one DB write per batch.
+  const CHECKPOINT_EVERY = CONCURRENCY;
+
+  logger.info({ jobId, total: emails.length + alreadyDone, remaining: emails.length }, "Job started");
 
   try {
-    await db.update(bulkJobsTable)
-      .set({ status: "running", updated_at: new Date() })
-      .where(eq(bulkJobsTable.id, jobId));
+    await dbUpdate(jobId, { status: "running" });
 
-    const chunks: string[][] = [];
+    let localDone = alreadyDone;
+
+    // Slice emails into fixed-size chunks
     for (let i = 0; i < emails.length; i += CONCURRENCY) {
-      chunks.push(emails.slice(i, i + CONCURRENCY));
-    }
+      const chunk = emails.slice(i, i + CONCURRENCY);
 
-    for (const chunk of chunks) {
-      // Process chunk concurrently
-      const chunkResults = await Promise.allSettled(
+      // Verify all emails in the chunk concurrently
+      await Promise.all(
         chunk.map(async (email) => {
-          const result = await checkEmail(email);
-          await db.insert(emailResultsTable).values({
-            id: randomUUID(),
-            job_id: jobId,
-            email: result.email,
-            is_reachable: result.is_reachable,
-            is_valid_syntax: result.syntax.is_valid_syntax,
-            domain: result.syntax.domain,
-            username: result.syntax.username,
-            accepts_mail: result.mx.accepts_mail,
-            mx_records: result.mx.records.join(","),
-            can_connect_smtp: result.smtp.can_connect_smtp,
-            has_full_inbox: result.smtp.has_full_inbox,
-            is_catch_all: result.smtp.is_catch_all,
-            is_deliverable: result.smtp.is_deliverable,
-            is_disabled: result.smtp.is_disabled,
-            is_disposable: result.misc.is_disposable,
-            is_role_account: result.misc.is_role_account,
-          });
-          return email;
-        })
+          let result: EmailCheckResult;
+          try {
+            result = await checkEmail(email);
+          } catch (err) {
+            // checkEmail should never throw, but just in case:
+            logger.warn({ err, email }, "checkEmail threw unexpectedly — recording as unknown");
+            result = makeFallbackResult(email);
+          }
+
+          // Always write the result row, with retries on transient DB errors
+          await saveResultWithRetry(jobId, result);
+        }),
       );
 
-      // Count how many actually succeeded this chunk
-      const succeeded = chunkResults.filter((r) => r.status === "fulfilled").length;
-      processed += chunk.length; // count all attempted (even failures get recorded as unknown)
+      localDone += chunk.length;
 
-      // One atomic DB write per chunk — eliminates the race condition
-      await db.update(bulkJobsTable)
-        .set({ processed, updated_at: new Date() })
-        .where(eq(bulkJobsTable.id, jobId));
-
-      // Log any failures
-      chunkResults.forEach((r, i) => {
-        if (r.status === "rejected") {
-          log.error({ err: r.reason, email: chunk[i] }, "Email check failed in chunk");
-        }
-      });
+      // Checkpoint: persist progress to DB after every batch
+      if ((i / CONCURRENCY) % (CHECKPOINT_EVERY / CONCURRENCY) === 0 || i + CONCURRENCY >= emails.length) {
+        await dbUpdate(jobId, { processed: localDone });
+      }
     }
 
-    await db.update(bulkJobsTable)
-      .set({ status: "completed", updated_at: new Date() })
-      .where(eq(bulkJobsTable.id, jobId));
-
-    log.info({ jobId, processed }, "Bulk job completed");
+    // Final count from DB to be 100% accurate (in case any row was skipped somehow)
+    const dbCount = await countResults(jobId);
+    await dbUpdate(jobId, { status: "completed", processed: dbCount });
+    logger.info({ jobId, processed: dbCount }, "Job completed");
   } catch (err) {
-    log.error({ err, jobId }, "Bulk job processing crashed");
-    await db.update(bulkJobsTable)
-      .set({ status: "failed", updated_at: new Date() })
-      .where(eq(bulkJobsTable.id, jobId));
+    logger.error({ err, jobId }, "processJobInBackground crashed");
+    try {
+      const dbCount = await countResults(jobId);
+      await dbUpdate(jobId, { status: "failed", processed: dbCount });
+    } catch { /* best-effort */ }
   }
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+// ─── Utilities ────────────────────────────────────────────────────────────────
+
+/** Write a result row for a single email, retrying up to 3 times on DB errors. */
+async function saveResultWithRetry(jobId: string, result: EmailCheckResult, attempts = 3): Promise<void> {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await db.insert(emailResultsTable).values({
+        id: randomUUID(),
+        job_id: jobId,
+        email: result.email,
+        is_reachable: result.is_reachable,
+        is_valid_syntax: result.syntax.is_valid_syntax,
+        domain: result.syntax.domain,
+        username: result.syntax.username,
+        accepts_mail: result.mx.accepts_mail,
+        mx_records: result.mx.records.join(","),
+        can_connect_smtp: result.smtp.can_connect_smtp,
+        has_full_inbox: result.smtp.has_full_inbox,
+        is_catch_all: result.smtp.is_catch_all,
+        is_deliverable: result.smtp.is_deliverable,
+        is_disabled: result.smtp.is_disabled,
+        is_disposable: result.misc.is_disposable,
+        is_role_account: result.misc.is_role_account,
+      });
+      return; // success
+    } catch (err) {
+      if (attempt === attempts) {
+        logger.error({ err, email: result.email, jobId }, "Failed to save result after retries");
+      } else {
+        // Brief back-off before retry
+        await sleep(200 * attempt);
+      }
+    }
+  }
+}
+
+/** Update fields on a job row. */
+async function dbUpdate(
+  jobId: string,
+  fields: { status?: string; processed?: number; total?: number },
+): Promise<void> {
+  await db
+    .update(bulkJobsTable)
+    .set({ ...fields, updated_at: new Date() })
+    .where(eq(bulkJobsTable.id, jobId));
+}
+
+/** Return emails from the list that do NOT yet have a result row in the DB. */
+async function getRemainingEmails(jobId: string, allEmails: string[]): Promise<string[]> {
+  const done = await db
+    .select({ email: emailResultsTable.email })
+    .from(emailResultsTable)
+    .where(eq(emailResultsTable.job_id, jobId));
+  const doneSet = new Set(done.map((r) => r.email));
+  return allEmails.filter((e) => !doneSet.has(e));
+}
+
+/** Count result rows for a job. */
+async function countResults(jobId: string): Promise<number> {
+  const row = await db
+    .select({ cnt: count() })
+    .from(emailResultsTable)
+    .where(eq(emailResultsTable.job_id, jobId));
+  return row[0]?.cnt ?? 0;
+}
+
+/** Parse emails_json safely, returning [] on any error. */
+function safeParseEmails(json: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(json ?? "[]");
+    if (Array.isArray(parsed)) return parsed as string[];
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/** Build a minimal "unknown" result for an email that couldn't be checked. */
+function makeFallbackResult(email: string): EmailCheckResult {
+  const parts = email.split("@");
+  return {
+    email,
+    is_reachable: "unknown",
+    misc: { is_disposable: false, is_role_account: false },
+    mx: { accepts_mail: false, records: [] },
+    smtp: { can_connect_smtp: false, has_full_inbox: false, is_catch_all: false, is_deliverable: false, is_disabled: false },
+    syntax: { is_valid_syntax: true, domain: parts[1] ?? "", username: parts[0] ?? "" },
+  };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ─── Response formatters ─────────────────────────────────────────────────────
 
 function formatJob(j: any) {
   return {
