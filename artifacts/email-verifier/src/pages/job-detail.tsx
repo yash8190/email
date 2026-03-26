@@ -44,6 +44,25 @@ export default function JobDetail() {
   const [resumeMessage, setResumeMessage] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
 
+  const handleResume = async () => {
+    setIsResuming(true);
+    setResumeMessage(null);
+    try {
+      const res = await fetch(`/api/v1/bulk/${jobId}/resume`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        setResumeMessage(data.message ?? "Job resumed.");
+        queryClient.invalidateQueries({ queryKey: ["getBulkJob", jobId] });
+      } else {
+        setResumeMessage(data.error ?? "Failed to resume job.");
+      }
+    } catch {
+      setResumeMessage("Network error — could not resume job.");
+    } finally {
+      setIsResuming(false);
+    }
+  };
+
   const { data: job, isLoading: isJobLoading } = useGetBulkJob(jobId, {
     query: {
       refetchInterval: (query) => {
@@ -396,11 +415,25 @@ export default function JobDetail() {
       )}
 
       {job.status === "failed" && (
-        <div className="bg-destructive/10 border border-destructive/20 p-6 rounded-2xl text-destructive">
-          <h3 className="font-bold mb-2 flex items-center gap-2">
+        <div className="bg-destructive/10 border border-destructive/20 p-6 rounded-2xl text-destructive space-y-4">
+          <h3 className="font-bold flex items-center gap-2">
             <AlertCircle className="w-5 h-5" /> Job Failed
           </h3>
-          <p>There was an error processing this verification job. Please try again.</p>
+          <p className="text-sm">
+            This job was interrupted (e.g. by a server restart). The {job.processed.toLocaleString()} results already processed have been saved.
+            You can resume processing the remaining {(job.total - job.processed).toLocaleString()} emails.
+          </p>
+          {resumeMessage && (
+            <p className="text-sm font-medium">{resumeMessage}</p>
+          )}
+          <button
+            onClick={handleResume}
+            disabled={isResuming}
+            className="flex items-center gap-2 px-4 py-2 bg-destructive text-destructive-foreground rounded-lg text-sm font-medium hover:bg-destructive/90 disabled:opacity-50 transition-colors"
+          >
+            {isResuming ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+            {isResuming ? "Resuming…" : "Resume Job"}
+          </button>
         </div>
       )}
     </div>
