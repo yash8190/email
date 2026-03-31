@@ -292,6 +292,9 @@ components:
           type: array
           items:
             type: string
+        name:
+          type: string
+          nullable: true
       required:
         - emails
 
@@ -300,6 +303,9 @@ components:
       properties:
         id:
           type: string
+        name:
+          type: string
+          nullable: true
         status:
           type: string
           enum: [pending, running, completed, failed]

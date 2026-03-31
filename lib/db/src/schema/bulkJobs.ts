@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 
 export const bulkJobsTable = pgTable("bulk_jobs", {
   id: text("id").primaryKey(),
+  name: text("name"),
   status: text("status").notNull().default("pending"),
   total: integer("total").notNull().default(0),
   processed: integer("processed").notNull().default(0),

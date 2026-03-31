@@ -9,6 +9,7 @@ import type { BulkJobStatus } from "./bulkJobStatus";
 
 export interface BulkJob {
   id: string;
+  name?: string | null;
   status: BulkJobStatus;
   total: number;
   processed: number;

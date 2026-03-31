@@ -8,4 +8,5 @@
 
 export interface CreateBulkJobRequest {
   emails: string[];
+  name?: string | null;
 }

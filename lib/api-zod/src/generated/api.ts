@@ -60,6 +60,7 @@ export const CheckEmailResponse = zod.object({
  */
 export const ListBulkJobsResponseItem = zod.object({
   id: zod.string(),
+  name: zod.string().nullish(),
   status: zod.enum(["pending", "running", "completed", "failed"]),
   total: zod.number(),
   processed: zod.number(),
@@ -73,10 +74,12 @@ export const ListBulkJobsResponse = zod.array(ListBulkJobsResponseItem);
  */
 export const CreateBulkJobBody = zod.object({
   emails: zod.array(zod.string()),
+  name: zod.string().nullish(),
 });
 
 export const CreateBulkJobResponse = zod.object({
   id: zod.string(),
+  name: zod.string().nullish(),
   status: zod.enum(["pending", "running", "completed", "failed"]),
   total: zod.number(),
   processed: zod.number(),
@@ -93,6 +96,7 @@ export const GetBulkJobParams = zod.object({
 
 export const GetBulkJobResponse = zod.object({
   id: zod.string(),
+  name: zod.string().nullish(),
   status: zod.enum(["pending", "running", "completed", "failed"]),
   total: zod.number(),
   processed: zod.number(),

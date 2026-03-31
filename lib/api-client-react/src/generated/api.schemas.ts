@@ -58,6 +58,7 @@ export interface EmailCheckResult {
 
 export interface CreateBulkJobRequest {
   emails: string[];
+  name?: string | null;
 }
 
 export type BulkJobStatus = (typeof BulkJobStatus)[keyof typeof BulkJobStatus];
@@ -71,6 +72,7 @@ export const BulkJobStatus = {
 
 export interface BulkJob {
   id: string;
+  name?: string | null;
   status: BulkJobStatus;
   total: number;
   processed: number;
